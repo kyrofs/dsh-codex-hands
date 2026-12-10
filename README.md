@@ -132,7 +132,7 @@ timestamped backup and restores it if `dsh --dump-config` fails.
 
 | Tool | What it does |
 |---|---|
-| `codex_probe` | Codex version, Node version, platform, default workspace, probe latency |
+| `codex_probe` | Codex version, Node version, platform, default workspace, the model and reasoning effort actually in force (`config.toml`), probe latency |
 | `codex_task` | Run `codex exec`; returns `answer`, `thread_id`, `job_id`, `state` |
 | `codex_job` | Poll a long run by `job_id`; same payload shape |
 | `codex_cancel` | Kill the whole process tree of a run |
@@ -146,8 +146,19 @@ timestamped backup and restores it if `dsh --dump-config` fails.
 | `sandbox` | `read-only`, `workspace-write` (default) or `danger-full-access` |
 | `bypass` | Adds `--dangerously-bypass-approvals-and-sandbox`; sandbox becomes a no-op |
 | `resume_thread` | `thread_id` from a previous call, continues the same Codex thread |
+| `model` | Passes `--model <name>` for this run only; omit to use `config.toml` |
+| `reasoning_effort` | Passes `-c model_reasoning_effort=<level>` for this run only (`minimal`, `low`, `medium`, `high`, `xhigh`) |
 | `wait_sec` | Blocking window, 0–600, default 25 |
 | `timeout_sec` | Hard kill, 10–21600, default 3600 |
+
+### Choosing the model
+
+`codex_probe` reports `default_model` and `default_reasoning_effort`, read from
+`%USERPROFILE%\.codex\config.toml` (or `CODEX_HOME`), so the caller knows what a
+run will use before starting it. `model` and `reasoning_effort` override both for
+one call only — the user config is never edited. Model names are validated by the
+Codex account, not by the bridge; an unknown name comes back as a normal failed
+turn.
 
 ## Job model
 

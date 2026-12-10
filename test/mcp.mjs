@@ -102,6 +102,15 @@ try {
   );
   check("resume.answer", resumed.answer === "RESUMED:fake-thread-0:again", resumed.answer);
 
+  const tuned = payload(
+    await request("tools/call", {
+      name: "codex_task",
+      arguments: { prompt: "__args__", cwd: "/tmp", model: "gpt-x", reasoning_effort: "low", wait_sec: 10 },
+    }),
+  );
+  check("model.flag", /--model gpt-x/.test(tuned.answer), tuned.answer);
+  check("effort.overlay", /model_reasoning_effort=low/.test(tuned.answer), tuned.answer);
+
   const slow = payload(
     await request("tools/call", {
       name: "codex_task",

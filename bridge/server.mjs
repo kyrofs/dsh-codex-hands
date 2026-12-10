@@ -23,6 +23,27 @@ function defaultWorkspace() {
   return process.env.CODEX_HANDS_WORKSPACE || process.cwd();
 }
 
+function codexConfigPath() {
+  const home = process.env.CODEX_HOME || path.join(process.env.USERPROFILE || os.homedir(), ".codex");
+  return path.join(home, "config.toml");
+}
+
+// The model and reasoning effort actually in force come from config.toml, not
+// from the CLI defaults, so report them instead of guessing.
+function configDefaults() {
+  let text = "";
+  try {
+    text = fs.readFileSync(codexConfigPath(), "utf8");
+  } catch {
+    return { model: null, reasoning_effort: null };
+  }
+  const pick = (key) => {
+    const match = text.match(new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, "m"));
+    return match ? match[1] : null;
+  };
+  return { model: pick("model"), reasoning_effort: pick("model_reasoning_effort") };
+}
+
 function probe() {
   const started = Date.now();
   const version = spawnSync("codex", ["--version"], {
@@ -31,6 +52,7 @@ function probe() {
     shell: process.platform === "win32",
     windowsHide: true,
   });
+  const defaults = configDefaults();
   return {
     ok: version.status === 0,
     codex_version: (version.stdout || version.stderr || "").trim() || null,
@@ -41,13 +63,18 @@ function probe() {
     pid: process.pid,
     cwd: process.cwd(),
     default_workspace: defaultWorkspace(),
+    config_path: codexConfigPath(),
+    default_model: defaults.model,
+    default_reasoning_effort: defaults.reasoning_effort,
     probe_ms: Date.now() - started,
   };
 }
 
-function buildArgs({ cwd, sandbox, bypass, resumeThread, answerFile }) {
+function buildArgs({ cwd, sandbox, bypass, resumeThread, answerFile, model, effort }) {
   // Order matters: options of `exec` come before the `resume` subcommand.
   const args = ["exec", "--json", "--skip-git-repo-check", "-C", cwd, "--output-last-message", answerFile];
+  if (model) args.push("--model", model);
+  if (effort) args.push("-c", `model_reasoning_effort=${effort}`);
   if (!bypass) args.push("--sandbox", sandbox);
   if (bypass) args.push("--dangerously-bypass-approvals-and-sandbox");
   if (resumeThread) args.push("resume", resumeThread);
@@ -118,11 +145,13 @@ async function codexTask(args) {
   if (!SANDBOXES.includes(sandbox)) throw new Error(`sandbox must be one of ${SANDBOXES.join(", ")}`);
   const bypass = args.bypass === true;
   const resumeThread = args.resume_thread ? String(args.resume_thread) : null;
+  const model = args.model ? String(args.model).trim() : "";
+  const effort = args.reasoning_effort ? String(args.reasoning_effort).trim() : "";
   const waitMs = seconds(args.wait_sec, 25) * 1000;
   const timeoutMs = seconds(args.timeout_sec, 3600) * 1000;
 
   const answerFile = path.join(os.tmpdir(), `codex-hands-${process.pid}-${Date.now()}.txt`);
-  const argv = buildArgs({ cwd, sandbox, bypass, resumeThread, answerFile });
+  const argv = buildArgs({ cwd, sandbox, bypass, resumeThread, answerFile, model, effort });
 
   const job = runner.start({
     label: resumeThread ? `codex exec resume ${resumeThread}` : "codex exec",
@@ -172,6 +201,8 @@ const tools = [
         prompt: { type: "string", description: "Task for Codex." },
         cwd: { type: "string", description: "Absolute working directory on Windows, e.g. C:\\\\work\\\\repo. Defaults to CODEX_HANDS_WORKSPACE." },
         sandbox: { type: "string", enum: SANDBOXES, description: "Codex sandbox level. Default workspace-write." },
+        model: { type: "string", description: "Model for this run (--model), e.g. the string your Codex account accepts. Omit to use config.toml." },
+        reasoning_effort: { type: "string", description: "Reasoning effort override (model_reasoning_effort), e.g. minimal, low, medium, high, xhigh. Omit to use config.toml." },
         bypass: { type: "boolean", description: "Skip sandbox and approvals entirely (--dangerously-bypass-approvals-and-sandbox). Turns sandbox into no-op." },
         resume_thread: { type: "string", description: "thread_id from a previous codex_task to continue." },
         wait_sec: { type: "integer", minimum: 0, maximum: 600, description: "How long to block before returning state=running. Default 25." },

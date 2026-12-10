@@ -22,7 +22,11 @@ const resumeIndex = argv.indexOf("resume");
 const threadId = resumeIndex >= 0 ? argv[resumeIndex + 1] : "fake-thread-0";
 const positional = argv[argv.length - 1];
 const prompt = positional === "-" ? fs.readFileSync(0, "utf8").trim() : positional;
-const answer = resumeIndex >= 0 ? `RESUMED:${threadId}:${prompt}` : `FAKE_CODEX_ANSWER(${prompt})`;
+const answer = prompt.includes("__args__")
+  ? `ARGS:${argv.join(" ")}`
+  : resumeIndex >= 0
+    ? `RESUMED:${threadId}:${prompt}`
+    : `FAKE_CODEX_ANSWER(${prompt})`;
 
 const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
 
