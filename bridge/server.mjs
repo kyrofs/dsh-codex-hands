@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+// dsh-codex-hands — MCP server that gives a dsh agent hands on the Windows box
+// where Codex lives. Runs on the Windows side (node server.mjs) and is spawned
+// by dsh on the Linux side through ssh.
+//
+// Tools: codex_probe, codex_task, codex_job, codex_cancel.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import process from "node:process";
+import { JobRunner, serve } from "./core.mjs";
+
+const NAME = "dsh-codex-hands";
+const VERSION = "0.1.0";
+const MAX_MESSAGE = 200_000;
+const SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
+
+const runner = new JobRunner();
+
+function defaultWorkspace() {
+  return process.env.CODEX_HANDS_WORKSPACE || process.cwd();
+}
+
+function probe() {
+  const started = Date.now();
+  const version = spawnSync("codex", ["--version"], {
+    encoding: "utf8",
+    timeout: 20_000,
+    shell: process.platform === "win32",
+    windowsHide: true,
+  });
+  return {
+    ok: version.status === 0,
+    codex_version: (version.stdout || version.stderr || "").trim() || null,
+    error: version.error?.message ?? (version.status === 0 ? null : `exit ${version.status}`),
+    platform: process.platform,
+    arch: process.arch,
+    node: process.version,
+    pid: process.pid,
+    cwd: process.cwd(),
+    default_workspace: defaultWorkspace(),
+    probe_ms: Date.now() - started,
+  };
+}
+
+function buildArgs({ cwd, prompt, sandbox, bypass, resumeThread, answerFile }) {
+  // Order matters: options of `exec` come before the `resume` subcommand.
+  const args = ["exec", "--json", "--skip-git-repo-check", "-C", cwd, "--output-last-message", answerFile];
+  if (!bypass) args.push("--sandbox", sandbox);
+  if (bypass) args.push("--dangerously-bypass-approvals-and-sandbox");
+  if (resumeThread) args.push("resume", resumeThread);
+  args.push(prompt);
+  return args;
+}
+
+function codexOnLine(line, job) {
+  let event;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return; // codex is allowed to print non-JSON noise on stdout; ignore it
+  }
+  switch (event.type) {
+    case "thread.started":
+      job.result.thread_id = event.thread_id;
+      break;
+    case "item.completed": {
+      const item = event.item ?? {};
+      if (item.type === "agent_message" && typeof item.text === "string") {
+        job.result.last_message = item.text;
+      } else if (item.type === "command_execution") {
+        job.result.last_command = item.command ?? job.result.last_command;
+      }
+      break;
+    }
+    case "turn.failed":
+      job.result.turn_error = event.error?.message ?? "turn failed";
+      break;
+    case "error":
+      job.result.turn_error = event.message ?? "error event";
+      break;
+    default:
+      break;
+  }
+}
+
+function codexOnExit(job, answerFile) {
+  try {
+    const answer = fs.readFileSync(answerFile, "utf8").trim();
+    if (answer) job.result.answer = answer;
+  } catch {
+    // --output-last-message is only written on success; fall back below
+  } finally {
+    fs.rmSync(answerFile, { force: true });
+  }
+  if (!job.result.answer && job.result.last_message) job.result.answer = job.result.last_message;
+  if (job.result.answer && job.result.answer.length > MAX_MESSAGE) {
+    job.result.answer = job.result.answer.slice(0, MAX_MESSAGE) + "\n…[truncated]";
+  }
+  if (job.result.turn_error && !job.result.answer) job.result.answer = `codex turn failed: ${job.result.turn_error}`;
+}
+
+function seconds(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+async function codexTask(args) {
+  const prompt = String(args.prompt ?? "").trim();
+  if (!prompt) throw new Error("prompt is required");
+  const cwd = String(args.cwd ?? defaultWorkspace());
+  if (!path.isAbsolute(cwd)) throw new Error(`cwd must be an absolute path (Windows: C:\\work\\repo), got: ${cwd}`);
+  const sandbox = String(args.sandbox ?? "workspace-write");
+  if (!SANDBOXES.includes(sandbox)) throw new Error(`sandbox must be one of ${SANDBOXES.join(", ")}`);
+  const bypass = args.bypass === true;
+  const resumeThread = args.resume_thread ? String(args.resume_thread) : null;
+  const waitMs = seconds(args.wait_sec, 25) * 1000;
+  const timeoutMs = seconds(args.timeout_sec, 3600) * 1000;
+
+  const answerFile = path.join(os.tmpdir(), `codex-hands-${process.pid}-${Date.now()}.txt`);
+  const argv = buildArgs({ cwd, prompt, sandbox, bypass, resumeThread, answerFile });
+
+  const job = runner.start({
+    label: resumeThread ? `codex exec resume ${resumeThread}` : "codex exec",
+    cmd: "codex",
+    args: argv,
+    cwd,
+    timeoutMs,
+    onLine: codexOnLine,
+    onExit: (finished) => codexOnExit(finished, answerFile),
+  });
+  await runner.wait(job, waitMs);
+  return runner.snapshot(job);
+}
+
+async function codexJob(args) {
+  const jobId = String(args.job_id ?? "");
+  const job = runner.jobs.get(jobId);
+  if (!job) throw new Error(`unknown job_id: ${jobId}`);
+  await runner.wait(job, seconds(args.wait_sec, 25) * 1000);
+  return runner.snapshot(job);
+}
+
+function codexCancel(args) {
+  const jobId = String(args.job_id ?? "");
+  const job = runner.jobs.get(jobId);
+  if (!job) throw new Error(`unknown job_id: ${jobId}`);
+  runner.cancel(job, "cancelled by caller");
+  return runner.snapshot(job, { cancelled: true });
+}
+
+const tools = [
+  {
+    name: "codex_probe",
+    description:
+      "Health check of the Windows side: codex version, node version, platform, default working directory. Call before codex_task when unsure whether the bridge is alive.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    handler: async () => probe(),
+  },
+  {
+    name: "codex_task",
+    description:
+      "Run a Codex task on the Windows machine and return its final answer. Long tasks can outlive wait_sec: the response then has state=running and a job_id for codex_job. Pass resume_thread with the returned thread_id to continue the same Codex conversation. cwd must be an absolute Windows path.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Task for Codex." },
+        cwd: { type: "string", description: "Absolute working directory on Windows, e.g. C:\\\\work\\\\repo. Defaults to CODEX_HANDS_WORKSPACE." },
+        sandbox: { type: "string", enum: SANDBOXES, description: "Codex sandbox level. Default workspace-write." },
+        bypass: { type: "boolean", description: "Skip sandbox and approvals entirely (--dangerously-bypass-approvals-and-sandbox). Turns sandbox into no-op." },
+        resume_thread: { type: "string", description: "thread_id from a previous codex_task to continue." },
+        wait_sec: { type: "integer", minimum: 0, maximum: 600, description: "How long to block before returning state=running. Default 25." },
+        timeout_sec: { type: "integer", minimum: 10, maximum: 21600, description: "Hard kill after this many seconds. Default 3600." },
+      },
+      required: ["prompt"],
+      additionalProperties: false,
+    },
+    handler: codexTask,
+  },
+  {
+    name: "codex_job",
+    description: "Poll a running Codex job by job_id. Same payload shape as codex_task.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string" },
+        wait_sec: { type: "integer", minimum: 0, maximum: 600, description: "Block up to this long. Default 25." },
+      },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+    handler: codexJob,
+  },
+  {
+    name: "codex_cancel",
+    description: "Kill a running Codex job (process tree) by job_id.",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "string" } },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+    handler: async (args) => codexCancel(args),
+  },
+];
+
+if (process.argv.includes("--selftest")) {
+  const info = probe();
+  process.stdout.write(JSON.stringify(info, null, 2) + "\n");
+  process.exit(info.ok ? 0 : 1);
+} else {
+  serve({ name: NAME, version: VERSION, tools, runner });
+}
