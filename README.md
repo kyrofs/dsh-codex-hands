@@ -80,7 +80,9 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
   процессов, хвосты stdout/stderr.
 - `bridge/server.mjs` — разбор `codex exec --json`
   (`thread.started`, `item.completed.agent_message`, `turn.failed`), финальный
-  ответ берётся из `--output-last-message`.
+  ответ берётся из `--output-last-message`. Промпт уходит в stdin (`codex exec ... -`),
+  поэтому пользовательский текст не попадает в argv: на Windows обёртка `codex.cmd`
+  запускается через шелл и не может исказить команду.
 - `install/linux.sh` — ключ, блок `- insert:` в `cordis.patch.yml`, проверка
   через `dsh --dump-config`; при провале профиль восстанавливается из бэкапа.
 - `install/windows.ps1` — OpenSSH Server, `administrators_authorized_keys`

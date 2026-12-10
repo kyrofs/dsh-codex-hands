@@ -35,7 +35,7 @@ export class JobRunner {
     return count;
   }
 
-  start({ label, cmd, args = [], cwd, env, onLine, onExit, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  start({ label, cmd, args = [], cwd, env, stdin, onLine, onExit, timeoutMs = DEFAULT_TIMEOUT_MS }) {
     if (this.running() >= this.maxJobs) {
       throw new Error(`too many running jobs (max ${this.maxJobs}); cancel one first`);
     }
@@ -65,13 +65,22 @@ export class JobRunner {
     const child = spawn(cmd, args, {
       cwd,
       env: { ...process.env, ...env },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
+      // npm installs the CLI as a .cmd shim on Windows, which Node refuses to
+      // spawn without a shell; the prompt is on stdin, so nothing user-typed
+      // reaches cmd.exe parsing.
+      shell: process.platform === "win32",
       // Own process group on POSIX so cancel can kill wrappers and their children.
       detached: process.platform !== "win32",
       windowsHide: true,
     });
     job.child = child;
     job.pid = child.pid ?? null;
+
+    // The prompt travels over stdin (the CLI takes `-` for that), so no user text
+    // ever lands in an argv string that cmd.exe or sh could re-parse.
+    child.stdin.on("error", () => {});
+    child.stdin.end(stdin ?? "");
 
     const timer = setTimeout(() => this.cancel(job, "timeout"), timeoutMs);
     timer.unref?.();

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Fake Codex CLI for tests: speaks the subset of `codex exec --json` that the
-// bridge parses, and honours --output-last-message.
+// bridge parses, honours --output-last-message, and reads the prompt from stdin
+// when the positional is `-` (same contract as the real CLI).
 
 const fs = require("node:fs");
 
@@ -19,7 +20,8 @@ const flag = (name) => {
 const answerFile = flag("--output-last-message");
 const resumeIndex = argv.indexOf("resume");
 const threadId = resumeIndex >= 0 ? argv[resumeIndex + 1] : "fake-thread-0";
-const prompt = argv[argv.length - 1];
+const positional = argv[argv.length - 1];
+const prompt = positional === "-" ? fs.readFileSync(0, "utf8").trim() : positional;
 const answer = resumeIndex >= 0 ? `RESUMED:${threadId}:${prompt}` : `FAKE_CODEX_ANSWER(${prompt})`;
 
 const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");

@@ -45,13 +45,15 @@ function probe() {
   };
 }
 
-function buildArgs({ cwd, prompt, sandbox, bypass, resumeThread, answerFile }) {
+function buildArgs({ cwd, sandbox, bypass, resumeThread, answerFile }) {
   // Order matters: options of `exec` come before the `resume` subcommand.
   const args = ["exec", "--json", "--skip-git-repo-check", "-C", cwd, "--output-last-message", answerFile];
   if (!bypass) args.push("--sandbox", sandbox);
   if (bypass) args.push("--dangerously-bypass-approvals-and-sandbox");
   if (resumeThread) args.push("resume", resumeThread);
-  args.push(prompt);
+  // `-` makes Codex read the prompt from stdin: no user text in argv, so Windows
+  // cmd.exe shims cannot mangle it.
+  args.push("-");
   return args;
 }
 
@@ -120,13 +122,14 @@ async function codexTask(args) {
   const timeoutMs = seconds(args.timeout_sec, 3600) * 1000;
 
   const answerFile = path.join(os.tmpdir(), `codex-hands-${process.pid}-${Date.now()}.txt`);
-  const argv = buildArgs({ cwd, prompt, sandbox, bypass, resumeThread, answerFile });
+  const argv = buildArgs({ cwd, sandbox, bypass, resumeThread, answerFile });
 
   const job = runner.start({
     label: resumeThread ? `codex exec resume ${resumeThread}` : "codex exec",
     cmd: "codex",
     args: argv,
     cwd,
+    stdin: prompt,
     timeoutMs,
     onLine: codexOnLine,
     onExit: (finished) => codexOnExit(finished, answerFile),
