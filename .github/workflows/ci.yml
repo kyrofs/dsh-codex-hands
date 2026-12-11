@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: node ${{ matrix.node }} / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: ["20", "22"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Syntax
+        shell: bash
+        run: |
+          node --check bridge/core.mjs
+          node --check bridge/server.mjs
+          node --check install/patch-config.mjs
+          node --check test/mcp.mjs
+      - name: Bridge protocol tests
+        shell: bash
+        run: node test/mcp.mjs
+      - name: Installer checks
+        shell: bash
+        run: |
+          bash -n install/linux.sh
+          bash -n test/install-config.sh
+          bash test/install-config.sh

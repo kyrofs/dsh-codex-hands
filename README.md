@@ -1,5 +1,7 @@
 # dsh-codex-hands
 
+[![ci](https://github.com/kyrofs/dsh-codex-hands/actions/workflows/ci.yml/badge.svg)](https://github.com/kyrofs/dsh-codex-hands/actions/workflows/ci.yml)
+
 **Let `dsh` on Linux drive the Codex CLI on a Windows machine, over SSH.**
 The bridge registers four MCP tools in dsh, so an agent session can run Codex
 tasks inside Windows repositories, continue the same Codex thread, and kill a
@@ -218,6 +220,9 @@ On the Linux side, `./install/linux.sh ... --check` runs the remote wrapper with
 - MCP traffic is not additionally encrypted: it travels inside the SSH channel.
 - The bridge does not copy files or mount directories; only prompts and answers
   cross the wire.
+- This is a LAN tool. Keep sshd off the public internet; for remote work put
+  WireGuard, Tailscale or an SSH jump host in front of it, and do not route the
+  hop through a third-party relay that terminates SSH.
 
 ## Layout
 
@@ -229,6 +234,7 @@ install/patch-config.mjs  managed-block editor for cordis.patch.yml
 install/windows.ps1    sshd, authorized_keys, server copy, wrapper, selftest
 test/mcp.mjs           MCP client over stdio against a fake codex
 test/install-config.sh idempotent patch editing against a temp DSH_HOME
+.github/workflows/ci.yml  Linux + macOS + Windows, Node 20 and 22
 test/fixtures/codex    fake CLI speaking `codex exec --json`
 ```
 
@@ -244,14 +250,23 @@ from `authorized_keys`; stop `sshd` if you enabled it only for this bridge.
 ## Tests
 
 ```bash
-node test/mcp.mjs                            # 13 checks: handshake, task, resume, cancel
-DSH_HOME=/tmp/dsh-fixture bash test/install-config.sh   # 11 checks: insert, idempotency, uninstall
+node test/mcp.mjs                                       # 26 checks: handshake, task, resume, cancel, retention, annotations
+bash test/install-config.sh                              # 17 checks: insert, idempotency, uninstall, dry-run, guards
 ```
 
 The fixture `DSH_HOME` is created by the test; it does not touch your real profile.
 
+## License
+
+MIT — see [LICENSE](LICENSE).
+
 ## Status
 
 Linux side is covered by tests and was exercised against dsh 0.2.2-rc.1 with the
-real CLI. The PowerShell installers are reviewed but have not been executed on a
-Windows host in CI yet — first run there may need small adjustments.
+real CLI. CI runs the protocol and config tests on Linux, macOS and Windows with Node
+20 and 22. The PowerShell installers are reviewed but have never been executed
+on a Windows host — the first run there may need small adjustments.
+
+MCP contract: every tool declares JSON Schema output and hints, `codex_task`
+accepts `notifications/cancelled`, and finished jobs are pruned after 20 entries
+(`BRIDGE_MAX_FINISHED`). `mcplint -- node bridge/server.mjs` reports grade A.

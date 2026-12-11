@@ -75,4 +75,17 @@ else
   printf 'skip dsh parse (dsh or DSH_HOME/profiles/web unavailable)\n'
 fi
 
+# 6. installer-level behaviour (dry-run, guards, key handling)
+TMP_HOME="$TMP/home"
+PROFILE_HOME="$TMP/dshhome"
+mkdir -p "$TMP_HOME" "$PROFILE_HOME/profiles/web"
+printf '[]\n' >"$PROFILE_HOME/profiles/web/cordis.patch.yml"
+
+expect "installer requires a dsh home" bash -c "! DSH_HOME= '$REPO/install/linux.sh' --host 192.0.2.10 --user test --no-check --no-verify 2>/dev/null"
+expect "installer rejects a missing profile" bash -c "! '$REPO/install/linux.sh' --host 192.0.2.10 --user test --dsh-home '$TMP/no-such' --no-check --no-verify 2>/dev/null"
+expect "installer rejects an unknown flag" bash -c "! '$REPO/install/linux.sh' --bogus 2>/dev/null"
+expect "dry-run leaves the profile untouched" bash -c "HOME='$TMP_HOME' '$REPO/install/linux.sh' --host 192.0.2.10 --user test --dsh-home '$PROFILE_HOME' --no-check --no-verify --dry-run >/dev/null && ! grep -q mcp-codex-hands '$PROFILE_HOME/profiles/web/cordis.patch.yml'"
+expect "print-key emits a public key" bash -c "HOME='$TMP_HOME' '$REPO/install/linux.sh' --print-key --dsh-home '$PROFILE_HOME' | grep -q 'ssh-ed25519'"
+expect "uninstall without a managed block is a no-op" bash -c "HOME='$TMP_HOME' '$REPO/install/linux.sh' --uninstall --dsh-home '$PROFILE_HOME' >/dev/null"
+
 exit "$fail"
