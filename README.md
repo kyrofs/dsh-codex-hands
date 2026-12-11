@@ -95,7 +95,7 @@ Linux registers the MCP entry.
 
 ```bash
 # 1. Linux: create the key and print the public half
-./install/linux.sh --host 192.168.1.50 --user kyro --print-key
+./install/linux.sh --host 192.168.1.50 --user dev --print-key
 ```
 
 ```powershell
@@ -108,8 +108,8 @@ The script prints a `--remote-cmd` line. Pass it back on Linux:
 
 ```bash
 # 3. Linux: write the MCP entry into the dsh profile and verify the SSH hop
-./install/linux.sh --host 192.168.1.50 --user kyro \
-  --remote-cmd 'C:\Users\kyro\AppData\Local\codex-hands\codex-hands.cmd' --check
+./install/linux.sh --host 192.168.1.50 --user dev \
+  --remote-cmd 'C:\Users\dev\AppData\Local\codex-hands\codex-hands.cmd' --check
 ```
 
 Restart dsh (or `/reload`). The tools appear as `mcp__codex-hands__codex_probe`,

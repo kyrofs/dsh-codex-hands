@@ -5,8 +5,8 @@
 # verifies that dsh can compose the config. The Windows side is set up by
 # install/windows.ps1, which prints the command this script needs.
 #
-#   ./install/linux.sh --host 192.168.1.50 --user kyro
-#   ./install/linux.sh --host win.local --user kyro --profile headless --check
+#   ./install/linux.sh --host 192.168.1.50 --user dev
+#   ./install/linux.sh --host win.local --user dev --profile headless --check
 #   ./install/linux.sh --uninstall
 #
 # Exit codes: 0 ok, 1 failure, 2 usage.
