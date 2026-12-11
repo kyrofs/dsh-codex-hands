@@ -182,11 +182,26 @@ function seconds(value, fallback) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+function assertCwd(cwd) {
+  // path.isAbsolute("/tmp") is true on Windows too, while CreateProcess fails
+  // with ENOENT when a job's cwd is a POSIX path or does not exist.
+  if (process.platform === "win32" && !/^([A-Za-z]:[\\/]|\\\\)/.test(cwd)) {
+    throw new Error(`cwd must be a Windows path like C:\\work\\repo, got: ${cwd}`);
+  }
+  let stat;
+  try {
+    stat = fs.statSync(cwd);
+  } catch {
+    throw new Error(`cwd does not exist: ${cwd}`);
+  }
+  if (!stat.isDirectory()) throw new Error(`cwd is not a directory: ${cwd}`);
+}
+
 async function codexTask(args) {
   const prompt = String(args.prompt ?? "").trim();
   if (!prompt) throw new Error("prompt is required");
   const cwd = String(args.cwd ?? defaultWorkspace());
-  if (!path.isAbsolute(cwd)) throw new Error(`cwd must be an absolute path (Windows: C:\\work\\repo), got: ${cwd}`);
+  assertCwd(cwd);
   const sandbox = String(args.sandbox ?? "workspace-write");
   if (!SANDBOXES.includes(sandbox)) throw new Error(`sandbox must be one of ${SANDBOXES.join(", ")}`);
   const bypass = args.bypass === true;

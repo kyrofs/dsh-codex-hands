@@ -250,7 +250,7 @@ from `authorized_keys`; stop `sshd` if you enabled it only for this bridge.
 ## Tests
 
 ```bash
-node test/mcp.mjs                                       # 26 checks: handshake, task, resume, cancel, retention, annotations
+node test/mcp.mjs                                       # 27 checks: handshake, task, resume, cancel, retention, annotations, cwd guard
 bash test/install-config.sh                              # 17 checks: insert, idempotency, uninstall, dry-run, guards
 ```
 
