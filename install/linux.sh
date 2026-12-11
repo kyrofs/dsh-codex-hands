@@ -29,8 +29,8 @@ MODE="install"
 DO_CHECK=1
 DO_VERIFY=1
 DRY_RUN=0
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_DIR="$(dirname -- "$SCRIPT_DIR")"
+SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
 usage() {
   sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
@@ -81,8 +81,8 @@ ensure_key() {
     return 0
   fi
   [[ "$DRY_RUN" -eq 1 ]] && { printf 'would create key %s\n' "$KEY_PATH"; return 0; }
-  mkdir -p "$(dirname -- "$KEY_PATH")"
-  chmod 700 "$(dirname -- "$KEY_PATH")"
+  mkdir -p "$(dirname "$KEY_PATH")"
+  chmod 700 "$(dirname "$KEY_PATH")"
   ssh-keygen -q -t ed25519 -N '' -C "dsh-codex-hands@$(hostname -s 2>/dev/null || echo linux)" -f "$KEY_PATH"
   printf 'created key: %s\n' "$KEY_PATH"
 }
