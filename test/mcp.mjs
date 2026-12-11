@@ -13,7 +13,11 @@ const fixtures = path.join(here, "fixtures");
 
 const server = spawn(process.execPath, [path.join(repo, "bridge", "server.mjs")], {
   cwd: repo,
-  env: { ...process.env, PATH: `${fixtures}${path.delimiter}${process.env.PATH}` },
+  env: {
+    ...process.env,
+    PATH: `${fixtures}${path.delimiter}${process.env.PATH}`,
+    BRIDGE_MAX_FINISHED: "2",
+  },
   stdio: ["pipe", "pipe", "pipe"],
   detached: false,
 });
@@ -41,7 +45,7 @@ server.stdout.on("data", (chunk) => {
   }
 });
 
-function request(method, params) {
+function requestWithId(method, params) {
   const id = nextId++;
   const promise = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`timeout: ${method}`)), 30_000);
@@ -52,12 +56,20 @@ function request(method, params) {
     });
   });
   server.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-  return promise;
+  return { id, promise };
+}
+
+function request(method, params) {
+  return requestWithId(method, params).promise;
+}
+
+function notify(method, params) {
+  server.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
 }
 
 function payload(result) {
   if (result.isError) throw new Error(result.content[0].text);
-  return JSON.parse(result.content[0].text);
+  return result.structuredContent ?? JSON.parse(result.content[0].text);
 }
 
 const checks = [];
@@ -75,11 +87,27 @@ try {
   check("initialize.serverInfo", init.serverInfo.name === "dsh-codex-hands", init.serverInfo.name);
   check("initialize.protocol", init.protocolVersion === "2025-06-18", init.protocolVersion);
 
+  check("initialize.instructions", typeof init.instructions === "string" && init.instructions.length > 40, init.instructions);
+
   const list = await request("tools/list", {});
+  const byTool = new Map(list.tools.map((tool) => [tool.name, tool]));
+  check("tools.annotations", list.tools.every((tool) => tool.annotations && typeof tool.annotations.readOnlyHint === "boolean"));
+  check("tools.task.destructive", byTool.get("codex_task").annotations.destructiveHint === true);
+  check("tools.probe.readonly", byTool.get("codex_probe").annotations.readOnlyHint === true);
+  check("tools.outputSchema", list.tools.every((tool) => tool.outputSchema?.type === "object"));
+  check(
+    "tools.job_id.description",
+    (byTool.get("codex_job").inputSchema.properties.job_id.description ?? "").length > 10,
+  );
   const names = list.tools.map((tool) => tool.name).sort();
   check("tools/list", JSON.stringify(names) === JSON.stringify(["codex_cancel", "codex_job", "codex_probe", "codex_task"]), names);
 
-  const probe = payload(await request("tools/call", { name: "codex_probe", arguments: {} }));
+  const probeResult = await request("tools/call", { name: "codex_probe", arguments: {} });
+  const probe = payload(probeResult);
+  check(
+    "probe.structured_matches_text",
+    JSON.stringify(probeResult.structuredContent) === JSON.stringify(JSON.parse(probeResult.content[0].text)),
+  );
   check("probe.ok", probe.ok === true, JSON.stringify(probe));
   check("probe.version", /fake/.test(probe.codex_version ?? ""), probe.codex_version);
 
@@ -125,6 +153,41 @@ try {
     await request("tools/call", { name: "codex_job", arguments: { job_id: slow.job_id, wait_sec: 10 } }),
   );
   check("cancel.final", finished.state === "cancelled", JSON.stringify(finished));
+
+  // MCP cancellation names a JSON-RPC request id, not a job id: make sure the
+  // bridge maps one to the other.
+  const slow2 = requestWithId("tools/call", {
+    name: "codex_task",
+    arguments: { prompt: "__slow__", cwd: "/tmp", wait_sec: 0 },
+  });
+  const slow2Job = payload(await slow2.promise);
+  check("slow2.running", slow2Job.state === "running", JSON.stringify(slow2Job));
+  notify("notifications/cancelled", { requestId: slow2.id, reason: "test cancellation" });
+  const viaNotification = payload(
+    await request("tools/call", { name: "codex_job", arguments: { job_id: slow2Job.job_id, wait_sec: 10 } }),
+  );
+  check("cancel.notification", viaNotification.state === "cancelled", JSON.stringify(viaNotification));
+
+  // Finished jobs are retained for polling, but only the last BRIDGE_MAX_FINISHED
+  // (2 in this test) — otherwise a long-lived server leaks memory.
+  const retention = [];
+  for (let i = 0; i < 4; i += 1) {
+    const entry = payload(
+      await request("tools/call", { name: "codex_task", arguments: { prompt: `run-${i}`, cwd: "/tmp", wait_sec: 10 } }),
+    );
+    retention.push(entry.job_id);
+  }
+  let pruned = null;
+  try {
+    payload(await request("tools/call", { name: "codex_job", arguments: { job_id: retention[0], wait_sec: 0 } }));
+  } catch (error) {
+    pruned = error.message;
+  }
+  check("retention.prunes_oldest", /unknown job_id/.test(pruned ?? ""), pruned);
+  const latest = payload(
+    await request("tools/call", { name: "codex_job", arguments: { job_id: retention[3], wait_sec: 0 } }),
+  );
+  check("retention.keeps_latest", latest.job_id === retention[3], latest.job_id);
 } finally {
   server.stdin.end();
 }
