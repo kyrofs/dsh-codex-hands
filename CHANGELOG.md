@@ -28,3 +28,7 @@ All notable changes to this project are documented here. The format follows
 
 - Tool errors surface as `isError` results instead of protocol failures.
 - Job errors stop the whole child process tree, not only the direct child.
+- A POSIX or missing `cwd` is rejected before spawning, where Windows would
+  otherwise fail with an opaque `ENOENT` for `cmd.exe`.
+- The installer no longer relies on GNU `dirname --`, so the same script works
+  with the BSD tools shipped by macOS.
