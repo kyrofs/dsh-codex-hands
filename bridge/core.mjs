@@ -10,6 +10,7 @@ import process from "node:process";
 
 const MAX_JOBS = Number(process.env.BRIDGE_MAX_JOBS ?? 4);
 const DEFAULT_TIMEOUT_MS = Number(process.env.BRIDGE_TIMEOUT_MS ?? 3_600_000);
+const MAX_FINISHED = Number(process.env.BRIDGE_MAX_FINISHED ?? 20);
 const LATEST_PROTOCOL = "2025-06-18";
 
 export function log(...parts) {
@@ -22,9 +23,12 @@ function tail(previous, chunk, limit) {
 }
 
 export class JobRunner {
-  constructor({ maxBytes = 2_000_000, maxJobs = MAX_JOBS } = {}) {
+  constructor({ maxBytes = 2_000_000, maxJobs = MAX_JOBS, maxFinished = MAX_FINISHED } = {}) {
     this.maxBytes = maxBytes;
     this.maxJobs = maxJobs;
+    // Finished jobs are kept for polling, but not forever: a long-lived server
+    // would otherwise grow without bound.
+    this.maxFinished = Math.max(1, maxFinished);
     this.jobs = new Map();
     this.seq = 0;
   }
@@ -118,12 +122,19 @@ export class JobRunner {
         log("onExit failed:", caught.message);
       }
       job.resolve(job);
+      this.#pruneFinished();
     };
     child.on("error", (error) => finish(null, null, error));
     child.on("close", (code, signal) => finish(code, signal, null));
 
     this.jobs.set(job.id, job);
     return job;
+  }
+
+  #pruneFinished() {
+    const finished = [];
+    for (const job of this.jobs.values()) if (job.state !== "running") finished.push(job.id);
+    for (let i = 0; i < finished.length - this.maxFinished; i += 1) this.jobs.delete(finished[i]);
   }
 
   #emit(job, line, onLine) {
@@ -189,16 +200,32 @@ function rpcError(code, message) {
   return error;
 }
 
-export function serve({ name, version, tools, runner }) {
+export function serve({ name, version, instructions, tools, runner }) {
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  // MCP cancellation names a JSON-RPC request id, not a job id, so calls that
+  // start a job record the mapping; everything else is left alone.
+  const pending = new Map();
+
+  const sweepPending = () => {
+    for (const [requestId, jobId] of pending) {
+      if (runner.jobs.get(jobId)?.state !== "running") pending.delete(requestId);
+    }
+  };
 
   const callTool = async (id, params) => {
     const tool = byName.get(params?.name);
     if (!tool) throw rpcError(-32602, `unknown tool: ${params?.name}`);
     try {
       const output = await tool.handler(params?.arguments ?? {});
+      const isObject = output !== null && typeof output === "object";
       const text = typeof output === "string" ? output : JSON.stringify(output, null, 2);
-      send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }] } });
+      if (tool.startsJob && isObject && typeof output.job_id === "string") {
+        sweepPending();
+        pending.set(id, output.job_id);
+      }
+      const result = { content: [{ type: "text", text }] };
+      if (isObject) result.structuredContent = output;
+      send({ jsonrpc: "2.0", id, result });
     } catch (error) {
       send({
         jsonrpc: "2.0",
@@ -206,6 +233,17 @@ export function serve({ name, version, tools, runner }) {
         result: { content: [{ type: "text", text: `error: ${error.message}` }], isError: true },
       });
     }
+  };
+
+  const handleNotification = (method, params) => {
+    if (method !== "notifications/cancelled") return;
+    const requestId = params?.requestId;
+    const jobId = pending.get(requestId);
+    if (!jobId) return;
+    pending.delete(requestId);
+    const job = runner.jobs.get(jobId);
+    if (!job) return;
+    runner.cancel(job, typeof params?.reason === "string" && params.reason ? params.reason : "cancelled by client");
   };
 
   const handle = async (raw) => {
@@ -217,7 +255,10 @@ export function serve({ name, version, tools, runner }) {
       return;
     }
     const { id, method, params } = message;
-    if (id === undefined) return; // notification
+    if (id === undefined) {
+      handleNotification(method, params);
+      return;
+    }
 
     try {
       switch (method) {
@@ -231,6 +272,7 @@ export function serve({ name, version, tools, runner }) {
               protocolVersion,
               capabilities: { tools: { listChanged: false } },
               serverInfo: { name, version },
+              ...(instructions ? { instructions } : {}),
             },
           });
         }
@@ -240,7 +282,15 @@ export function serve({ name, version, tools, runner }) {
           return send({
             jsonrpc: "2.0",
             id,
-            result: { tools: tools.map(({ name: toolName, description, inputSchema }) => ({ name: toolName, description, inputSchema })) },
+            result: {
+              tools: tools.map(({ name: toolName, description, inputSchema, outputSchema, annotations }) => ({
+                name: toolName,
+                description,
+                inputSchema,
+                ...(outputSchema ? { outputSchema } : {}),
+                ...(annotations ? { annotations } : {}),
+              })),
+            },
           });
         case "tools/call":
           return void (await callTool(id, params));

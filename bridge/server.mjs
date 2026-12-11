@@ -10,12 +10,54 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
-import { JobRunner, serve } from "./core.mjs";
+import { JobRunner, log, serve } from "./core.mjs";
 
 const NAME = "dsh-codex-hands";
 const VERSION = "0.1.0";
 const MAX_MESSAGE = 200_000;
 const SANDBOXES = ["read-only", "workspace-write", "danger-full-access"];
+
+const PROBE_SCHEMA = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean", description: "Whether codex answered --version on this host." },
+    codex_version: { type: ["string", "null"] },
+    error: { type: ["string", "null"] },
+    platform: { type: "string" },
+    arch: { type: "string" },
+    node: { type: "string" },
+    pid: { type: "integer" },
+    cwd: { type: "string" },
+    default_workspace: { type: "string" },
+    config_path: { type: "string" },
+    default_model: { type: ["string", "null"] },
+    default_reasoning_effort: { type: ["string", "null"] },
+    probe_ms: { type: "integer" },
+  },
+  required: ["ok"],
+};
+
+const JOB_SCHEMA = {
+  type: "object",
+  properties: {
+    job_id: { type: "string", description: "Identifier to poll with codex_job or stop with codex_cancel." },
+    state: { type: "string", enum: ["running", "completed", "failed", "cancelled"] },
+    label: { type: "string" },
+    exit_code: { type: ["integer", "null"] },
+    duration_ms: { type: "integer" },
+    error: { type: ["string", "null"] },
+    cancel_reason: { type: ["string", "null"] },
+    answer: { type: "string", description: "Codex's final message for the turn." },
+    thread_id: { type: "string", description: "Pass to resume_thread to continue the same Codex thread." },
+    last_command: { type: "string", description: "Last shell command Codex ran, when it reported one." },
+    stderr_tail: { type: "string" },
+  },
+  required: ["job_id", "state"],
+};
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const RUNS_TASK = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+const CANCELS = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 
 const runner = new JobRunner();
 
@@ -89,7 +131,11 @@ function codexOnLine(line, job) {
   try {
     event = JSON.parse(line);
   } catch {
-    return; // codex is allowed to print non-JSON noise on stdout; ignore it
+    // codex may print a banner or a stray line; keep the job readable but say so,
+    // because silence here hides a broken JSON contract.
+    job.result.non_json_lines = (job.result.non_json_lines ?? 0) + 1;
+    if (job.result.non_json_lines <= 5) log("codex printed a non-JSON stdout line:", line.slice(0, 200));
+    return;
   }
   switch (event.type) {
     case "thread.started":
@@ -189,6 +235,8 @@ const tools = [
     description:
       "Health check of the Windows side: codex version, node version, platform, default working directory. Call before codex_task when unsure whether the bridge is alive.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    outputSchema: PROBE_SCHEMA,
+    annotations: READ_ONLY,
     handler: async () => probe(),
   },
   {
@@ -211,6 +259,9 @@ const tools = [
       required: ["prompt"],
       additionalProperties: false,
     },
+    outputSchema: JOB_SCHEMA,
+    annotations: RUNS_TASK,
+    startsJob: true,
     handler: codexTask,
   },
   {
@@ -219,12 +270,14 @@ const tools = [
     inputSchema: {
       type: "object",
       properties: {
-        job_id: { type: "string" },
+        job_id: { type: "string", description: "job_id returned by codex_task (or a previous codex_job)." },
         wait_sec: { type: "integer", minimum: 0, maximum: 600, description: "Block up to this long. Default 25." },
       },
       required: ["job_id"],
       additionalProperties: false,
     },
+    outputSchema: JOB_SCHEMA,
+    annotations: READ_ONLY,
     handler: codexJob,
   },
   {
@@ -232,10 +285,12 @@ const tools = [
     description: "Kill a running Codex job (process tree) by job_id.",
     inputSchema: {
       type: "object",
-      properties: { job_id: { type: "string" } },
+      properties: { job_id: { type: "string", description: "job_id of the running job to kill." } },
       required: ["job_id"],
       additionalProperties: false,
     },
+    outputSchema: JOB_SCHEMA,
+    annotations: CANCELS,
     handler: async (args) => codexCancel(args),
   },
 ];
@@ -245,5 +300,15 @@ if (process.argv.includes("--selftest")) {
   process.stdout.write(JSON.stringify(info, null, 2) + "\n");
   process.exit(info.ok ? 0 : 1);
 } else {
-  serve({ name: NAME, version: VERSION, tools, runner });
+  serve({
+    name: NAME,
+    version: VERSION,
+    tools,
+    runner,
+    instructions:
+      "Hands on the Windows machine where the Codex CLI lives. codex_probe checks the bridge; " +
+      "codex_task runs Codex there (long tasks return state=running with a job_id: poll codex_job, " +
+      "stop with codex_cancel, continue a conversation with resume_thread). Paths are Windows paths; " +
+      "Codex needs its own login, and nothing from this conversation reaches the Codex UI.",
+  });
 }
