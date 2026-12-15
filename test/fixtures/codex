@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+// Fake Codex CLI for tests: speaks the subset of `codex exec --json` that the
+// bridge parses, honours --output-last-message, and reads the prompt from stdin
+// when the positional is `-` (same contract as the real CLI).
+
+const fs = require("node:fs");
+
+const argv = process.argv.slice(2);
+
+if (argv.includes("--version")) {
+  process.stdout.write("codex-cli 0.0.0-fake\n");
+  process.exit(0);
+}
+
+const flag = (name) => {
+  const index = argv.indexOf(name);
+  return index >= 0 ? argv[index + 1] : null;
+};
+
+const answerFile = flag("--output-last-message");
+const resumeIndex = argv.indexOf("resume");
+const threadId = resumeIndex >= 0 ? argv[resumeIndex + 1] : "fake-thread-0";
+const positional = argv[argv.length - 1];
+const prompt = positional === "-" ? fs.readFileSync(0, "utf8").trim() : positional;
+const answer = prompt.includes("__argv__")
+  ? `ARGV:${JSON.stringify(argv)}`
+  : prompt.includes("__args__")
+    ? `ARGS:${argv.join(" ")}`
+  : resumeIndex >= 0
+    ? `RESUMED:${threadId}:${prompt}`
+    : `FAKE_CODEX_ANSWER(${prompt})`;
+
+const emit = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+
+const finish = () => {
+  emit({ type: "thread.started", thread_id: threadId });
+  if (prompt.includes("__turnfail__")) {
+    // Codex reports a failed turn but still exits 0; the bridge must not call
+    // that a completed task.
+    emit({ type: "turn.failed", error: { message: "model refused" } });
+    emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+    process.exit(0);
+  }
+  emit({ type: "item.completed", item: { id: "m1", type: "agent_message", text: answer } });
+  emit({ type: "item.completed", item: { id: "c1", type: "command_execution", command: "echo fake", status: "completed" } });
+  emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+  if (answerFile) fs.writeFileSync(answerFile, answer + "\n");
+  process.exit(0);
+};
+
+process.stderr.write("warning: fixture started\n");
+const pidFile = /__pidfile__:(\S+)/.exec(prompt);
+if (pidFile) fs.writeFileSync(pidFile[1], String(process.pid));
+const sleep = /__sleep__:(\d+)/.exec(prompt);
+const delay = sleep ? Number(sleep[1]) : prompt === "__slow__" ? 5000 : 0;
+if (delay > 0) setTimeout(finish, delay);
+else finish();
